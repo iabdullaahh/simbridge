@@ -86,6 +86,13 @@ object GitHubRelease {
             val d = x.getOrElse(i) { 0 } - y.getOrElse(i) { 0 }
             if (d != 0) return d > 0
         }
-        return false
+        // Same numbers: a final release beats its test builds (2.10.0 > 2.10.0-rc1), and test
+        // builds compare by label then number (beta9 < beta10 < rc1).
+        val sa = a.substringAfter('-', ""); val sb = b.substringAfter('-', "")
+        if (sa.isEmpty() || sb.isEmpty()) return sa.isEmpty() && sb.isNotEmpty()
+        fun label(s: String) = s.takeWhile { !it.isDigit() }
+        fun num(s: String) = s.dropWhile { !it.isDigit() }.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
+        val l = label(sa).compareTo(label(sb))
+        return if (l != 0) l > 0 else num(sa) > num(sb)
     }
 }

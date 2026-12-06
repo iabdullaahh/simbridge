@@ -16,7 +16,7 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-      - run: .github/scripts/gradle-retry.sh :sip:test :gateway:test
+      - run: .github/scripts/gradle-retry.sh :sip:test :gateway:test :voice-api:test
 
   phone-apk:
     # The phone app needs no native code, so CI can compile both flavors.
