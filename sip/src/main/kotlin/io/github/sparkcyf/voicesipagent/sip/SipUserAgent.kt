@@ -31,7 +31,7 @@ class SipUserAgent(
 ) : CallEndpoint {
     override val name: String = "sip"
 
-    private val executor = ScheduledThreadPoolExecutor(1) { r -> Thread(r, "sip-ua").apply { isDaemon = true } }
+    private val executor = ScheduledThreadPoolExecutor(1) { r -> Thread(r, UA_THREAD).apply { isDaemon = true } }
         .apply {
             removeOnCancelPolicy = true
             executeExistingDelayedTasksAfterShutdownPolicy = false
@@ -127,13 +127,22 @@ class SipUserAgent(
         stopping = false
         val handler: (SipMessage, InetSocketAddress) -> Unit = { msg, from -> post { onMessage(msg, from) } }
         if (config.serverMode) {
-            val udp = if (config.udpEnabled || config.tls == null) UdpSipTransport(config.localPort, log, config.sourceFilter, handler) else null
-            val tls = config.tls?.let {
-                TlsServerTransport(it.port, it.sslContext, log, config.sourceFilter, handler) { addr ->
-                    post { bindings.values.filter { b -> b.addr == addr }.forEach { b -> dropBinding(b.ip, "disconnected") } }
+            transport = bindWithRetry {
+                val udp = if (config.udpEnabled || config.tls == null) UdpSipTransport(config.localPort, log, config.sourceFilter, handler) else null
+                // If TLS cannot bind, release the UDP socket we just opened: a leaked socket would
+                // keep the port busy and make every later restart fail with EADDRINUSE.
+                val tls = try {
+                    config.tls?.let {
+                        TlsServerTransport(it.port, it.sslContext, log, config.sourceFilter, handler) { addr ->
+                            post { bindings.values.filter { b -> b.addr == addr }.forEach { b -> dropBinding(b.ip, "disconnected") } }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    udp?.close()
+                    throw t
                 }
+                ServerTransport(udp, tls)
             }
-            transport = ServerTransport(udp, tls)
             executor.scheduleWithFixedDelay({ (transport as? ServerTransport)?.reapIdle(15 * 60_000L) }, 15, 15, TimeUnit.SECONDS)
         } else if (config.tls != null) {
             resolve()
@@ -151,7 +160,7 @@ class SipUserAgent(
             val ka = config.keepAliveSec.toLong().coerceAtLeast(15)
             executor.scheduleWithFixedDelay({ (transport as? TlsClientTransport)?.keepAlive(20_000) }, ka, ka, TimeUnit.SECONDS)
         } else {
-            transport = UdpSipTransport(config.localPort, log, null, handler)
+            transport = bindWithRetry { UdpSipTransport(config.localPort, log, null, handler) }
         }
         transport.start()
         if (config.serverMode) {
@@ -186,6 +195,29 @@ class SipUserAgent(
             setStatus(false, "stopped")
         }
         executor.shutdown()
+        // Wait until the sockets are really closed, so a restart right after this can bind the
+        // same ports. Skip the wait if we are on the UA thread itself (it would only time out).
+        if (Thread.currentThread().name != UA_THREAD) {
+            runCatching { executor.awaitTermination(timeoutMs, TimeUnit.MILLISECONDS) }
+        }
+    }
+
+    /**
+     * Opens the listening sockets, retrying while the ports are still held by a previous stack
+     * that is shutting down (EADDRINUSE). Runs on the UA thread at start-up only.
+     */
+    private fun <T> bindWithRetry(open: () -> T): T {
+        var attempt = 0
+        while (true) {
+            try {
+                return open()
+            } catch (e: java.net.BindException) {
+                attempt++
+                if (attempt >= BIND_ATTEMPTS) throw e
+                log.info("port busy (${e.message}); retrying bind $attempt/$BIND_ATTEMPTS")
+                Thread.sleep(BIND_RETRY_MS)
+            }
+        }
     }
 
     /** Call when the network changes: refreshes our address and re-registers. */
@@ -837,6 +869,9 @@ class SipUserAgent(
 
     companion object {
         const val CONTROL_TYPE = "application/vnd.simbridge+json"
+        private const val UA_THREAD = "sip-ua"
+        private const val BIND_ATTEMPTS = 10
+        private const val BIND_RETRY_MS = 300L
 
         /** Calls [cb] once: true as soon as one of [n] sends succeeded, false when all failed. */
         internal class Aggregate(private var left: Int, private val cb: (Boolean) -> Unit) {

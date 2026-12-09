@@ -11,6 +11,7 @@
     <string name="running">"运行中"</string>
     <string name="not_running">"未运行 · %1$s"</string>
     <string name="allow_shizuku">"授权 Shizuku"</string>
+    <string name="retry_shizuku_helper">"重试 Shizuku 助手"</string>
     <string name="main_phone">"主手机"</string>
     <string name="connected">"已连接"</string>
     <string name="call_audio">"通话音频权限"</string>

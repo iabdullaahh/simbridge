@@ -11,6 +11,7 @@
     <string name="running">"Running"</string>
     <string name="not_running">"Not running — %1$s"</string>
     <string name="allow_shizuku">"Allow Shizuku access"</string>
+    <string name="retry_shizuku_helper">"Retry Shizuku helper"</string>
     <string name="main_phone">"Main phone"</string>
     <string name="connected">"Connected"</string>
     <string name="call_audio">"Call audio access"</string>

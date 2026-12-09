@@ -188,6 +188,11 @@ fun ModernScreen(rt: GatewayRuntime, setTakeover: (Boolean) -> Unit, openAdvance
                         FilledTonalButton(onClick = { rt.shizuku.requestPermission() }, modifier = Modifier.padding(start = 56.dp, bottom = 8.dp)) {
                             Text(stringResource(R.string.allow_shizuku))
                         }
+                    } else if (h.shizuku == ShizukuConnector.State.ERROR) {
+                        // The helper gave up after its retries: let the user start a fresh round.
+                        FilledTonalButton(onClick = { rt.shizuku.requestPermission() }, modifier = Modifier.padding(start = 56.dp, bottom = 8.dp)) {
+                            Text(stringResource(R.string.retry_shizuku_helper))
+                        }
                     }
                     StatusRow(Icons.Rounded.Smartphone, stringResource(R.string.main_phone),
                         if (h.sip.ready) stringResource(R.string.connected) else h.sip.detail.replaceFirstChar { it.uppercase() }, h.sip.ready)
