@@ -844,8 +844,24 @@ class SipUserAgent(
         calls[call.callId] = call
     }
 
-    internal fun contactUri(): String =
-        "sip:$localUser@$localIp:$localPort" + if (viaProto() == "TLS") ";transport=tls" else ""
+    internal fun contactUri(): String {
+        val proto = viaProto()
+        return "sip:$localUser@$localIp:${portFor(proto)}" + if (proto == "TLS") ";transport=tls" else ""
+    }
+
+    /**
+     * The port the peer must use to reach us over [proto]. A server with both UDP and TLS listens
+     * on two ports; a UDP peer (e.g. Linphone) told the TLS port would send its BYE and ACK to a
+     * port with no UDP listener, so hang-ups and call confirmations were lost.
+     */
+    private fun portFor(proto: String): Int {
+        val st = if (::transport.isInitialized) transport as? ServerTransport else null
+        return when {
+            st == null -> localPort
+            proto == "TLS" -> st.tlsPort ?: localPort
+            else -> st.udpPort ?: localPort
+        }
+    }
 
     private fun viaProto(): String =
         if (::serverAddr.isInitialized) transport.protoFor(serverAddr) else if (isTlsClient) "TLS" else "UDP"
@@ -861,7 +877,8 @@ class SipUserAgent(
         branch: String = newBranch(),
     ): SipRequest {
         val h = SipHeaders()
-        h.add("Via", "SIP/2.0/${viaProto()} $localIp:$localPort;branch=$branch;rport")
+        val proto = viaProto()
+        h.add("Via", "SIP/2.0/$proto $localIp:${portFor(proto)};branch=$branch;rport")
         routes.forEach { h.add("Route", it) }
         h.add("Max-Forwards", "70")
         h.add("From", from.toString())
