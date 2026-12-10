@@ -93,8 +93,8 @@ object DigestAuth {
     fun newNonce(): String = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
 
     /** WWW-Authenticate value for a 401 we send as the registrar. */
-    fun challengeHeader(realm: String, nonce: String): String =
-        "Digest realm=\"$realm\", nonce=\"$nonce\", qop=\"auth\", algorithm=MD5"
+    fun challengeHeader(realm: String, nonce: String, stale: Boolean = false): String =
+        "Digest realm=\"$realm\", nonce=\"$nonce\", qop=\"auth\", algorithm=MD5" + if (stale) ", stale=true" else ""
 
     /**
      * Verify a client's [Credentials] against [password] for [method].

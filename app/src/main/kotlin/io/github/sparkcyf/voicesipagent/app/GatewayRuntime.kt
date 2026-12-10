@@ -455,15 +455,22 @@ class GatewayRuntime private constructor(context: Context) {
             !access -> requirements.problem!!
             h.shizuku != ShizukuConnector.State.CONNECTED -> app.getString(R.string.runtime_shizuku_not_connected)
             !audio -> app.getString(R.string.runtime_audio_unavailable, h.privilegedDetail)
-            !h.loopbackTest && !h.sip.ready -> app.getString(R.string.runtime_sip_unavailable, h.sip.detail)
+            !h.loopbackTest && !h.sip.ready && !waitsForPhone() -> app.getString(R.string.runtime_sip_unavailable, h.sip.detail)
             else -> app.getString(R.string.runtime_ready)
         }
         val ready = !h.dialerChangeRunning && gatewayEnabled && access && audio && h.shizuku == ShizukuConnector.State.CONNECTED &&
-            (h.loopbackTest || h.sip.ready)
+            (h.loopbackTest || h.sip.ready || waitsForPhone())
         _health.update { it.copy(callAccessReady = access, audioReady = audio, cellularReady = ready, readinessDetail = detail) }
         cellular.setReadiness(ready, detail)
         syncForegroundService()
     }
+
+    /**
+     * iPhone push is on and the SIP server runs: take calls even while no phone is registered.
+     * The call waits for the softphone (woken by the push) instead of ringing on the SIM phone.
+     */
+    private fun waitsForPhone(): Boolean =
+        NtfyPush.enabled(app) && (sip as? SipUserAgent)?.isRunning == true
 
     private fun syncForegroundService() {
         val h = _health.value
@@ -617,6 +624,8 @@ class GatewayRuntime private constructor(context: Context) {
                     serverMode = s.serverMode,
                     registrarLeaseSec = s.registrarLeaseSec,
                     registrarPassword = s.registrarPassword,
+                    // With iPhone push on, an incoming call waits for the sleeping softphone to wake up.
+                    waitForPhoneMs = if (s.serverMode && NtfyPush.enabled(app)) WAIT_FOR_PHONE_MS else 0,
                     // Device-in-itself: SimBridge phones use pinned TLS + SRTP; plain UDP only if
                     // the user allows other SIP apps. Nothing is accepted over mobile data.
                     tls = if (s.serverMode) runCatching { TlsSettings(pairing.serverContext(), pairing.tlsPort) }
@@ -761,8 +770,16 @@ class GatewayRuntime private constructor(context: Context) {
     private val noAnswer = java.util.concurrent.ConcurrentHashMap<Int, Runnable>()
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
+    /** Sessions an "incoming call" push was already sent for. */
+    private val pushedSessions = java.util.Collections.synchronizedSet(HashSet<Int>())
+
     private fun noteMissed(s: BridgeSession) {
         if (s.origin != cellular.name) return
+        if (s.endedAtMs == null && s.connectedAtMs == null && pushedSessions.add(s.id)) {
+            val p = s.inbound.remote
+            NtfyPush.incomingCall(app, p.number, p.displayName)
+        }
+        if (s.endedAtMs != null) pushedSessions.remove(s.id)
         val st = s.outbound?.state
         // "Voicemail": an unanswered call is rejected after N seconds, so the carrier's
         // forwarding (busy / no answer) takes it to voicemail.
@@ -796,7 +813,10 @@ class GatewayRuntime private constructor(context: Context) {
         val reached = reachedPhone.remove(s.id)
         // Rejected by a block rule: no outbound leg and already reported.
         if (s.outbound == null) return
-        if (!reached && s.connectedAtMs == null) control.callEvent("missed", s.inbound.remote.number, s.inbound.remote.sim)
+        if (!reached && s.connectedAtMs == null) {
+            control.callEvent("missed", s.inbound.remote.number, s.inbound.remote.sim)
+            NtfyPush.missedCall(app, s.inbound.remote.number, s.inbound.remote.displayName)
+        }
     }
 
     private fun describe(s: BridgeSession): String? {
@@ -968,6 +988,7 @@ class GatewayRuntime private constructor(context: Context) {
     }
 
     fun forwardSms(from: String?, text: String, subId: Int? = null) = worker.execute {
+        NtfyPush.sms(app, from, ContactNames.lookup(app, from), text)
         val s = sip
         val sim = if (subId != null && Sims.dual(app)) Sims.slotForSubId(app, subId) else null
         // One id per received text, kept on every resend: the main phone drops copies it already has
@@ -1067,6 +1088,9 @@ class GatewayRuntime private constructor(context: Context) {
     fun setRegistrarPassword(pw: String) = applySettings(settings.copy(registrarPassword = pw))
 
     companion object {
+        /** How long an incoming call waits for a sleeping iPhone softphone (bridge answer timeout is 45 s). */
+        private const val WAIT_FOR_PHONE_MS = 40_000L
+
         @Volatile private var instance: GatewayRuntime? = null
 
         internal fun newWorker() = ScheduledThreadPoolExecutor(1) { task ->

@@ -84,6 +84,14 @@ internal class ForkedCall(id: String, remote: Party, target: String?) :
 
     override fun sendDtmf(digit: Char, durationMs: Int) { winner?.sendDtmf(digit, durationMs) }
 
+    /** True once [hangup] ran or the call ended (a waiting fork must not ring a phone any more). */
+    val isOver: Boolean get() = hungUp || state == LegState.ENDED
+
+    /** A waiting fork that no phone registered for in time. */
+    fun giveUp(cause: HangupCause) {
+        if (children.isEmpty()) transition(LegState.ENDED, cause)
+    }
+
     /** The phone that answered (for stats); null while ringing. */
     val answered: SipCall? get() = winner
 }

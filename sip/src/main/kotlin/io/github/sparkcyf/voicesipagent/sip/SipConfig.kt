@@ -30,6 +30,12 @@ data class SipConfig(
     val rtpTimeoutMs: Long = 30_000,
     /** Give up on an unanswered outbound INVITE after this long. */
     val ringTimeoutMs: Long = 60_000,
+    /**
+     * Server mode: when a call comes in and no phone is registered, keep it waiting this long for
+     * a phone to register (e.g. an iPhone softphone woken by a push notification) and ring it then.
+     * 0 = fail at once (the call stays on the SIM phone).
+     */
+    val waitForPhoneMs: Long = 0,
     /** Only accept SIP/RTP from the registrar's address (LAN deployment). */
     val acceptOnlyFromServer: Boolean = true,
     /**

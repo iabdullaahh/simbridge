@@ -85,6 +85,7 @@ class SipUserAgent(
 
     // Registrar auth (server mode). All touched only from the single sip-ua executor thread.
     private val issuedNonces = HashMap<String, Long>()          // nonce -> issuedAt (ms)
+    private val nonceLastNc = HashMap<String, Long>()            // nonce -> highest nonce-count accepted
     private val authFailTimes = HashMap<String, ArrayDeque<Long>>() // source IP -> recent failure times
     private val authBanUntil = HashMap<String, Long>()          // source IP -> banned until (ms)
 
@@ -240,8 +241,38 @@ class SipUserAgent(
         statusListeners.remove(listener)
     }
 
+    /** Server mode: running and able to take calls (a phone may still have to register). */
+    val isRunning: Boolean get() = started && !stopping
+
+    /** Calls waiting for a phone to register (see [SipConfig.waitForPhoneMs]). Touched on the UA thread. */
+    private class WaitingCall(val fork: ForkedCall, val target: String, val caller: Party, val timer: ScheduledFuture<*>)
+    private val waitingCalls = ArrayList<WaitingCall>()
+
     override fun dial(target: String, caller: Party): CallLeg {
         val phones = if (config.serverMode) bindings.values.sortedByDescending { it.since } else emptyList()
+        if (config.serverMode && phones.isEmpty() && config.waitForPhoneMs > 0) {
+            // No phone registered (an iPhone softphone is asleep): keep the caller ringing and ring
+            // the phone as soon as it registers, e.g. after a push notification woke it up.
+            val fork = ForkedCall(newCallId().take(8), Party(target), target)
+            post {
+                // A phone may have registered between dial() and now: ring it straight away.
+                bindings.values.maxByOrNull { it.since }?.let { b ->
+                    val child = SipCall(this, LegDirection.OUTBOUND, Party(target), target, newCallId(), newTag(), b)
+                    fork.add(child)
+                    child.startOutbound(target, caller)
+                    return@post
+                }
+                val timer = schedule(config.waitForPhoneMs) {
+                    if (waitingCalls.removeAll { it.fork === fork }) {
+                        log.info("no phone registered within ${config.waitForPhoneMs / 1000}s")
+                        fork.giveUp(HangupCause.NO_ANSWER)
+                    }
+                }
+                waitingCalls += WaitingCall(fork, target, caller, timer)
+                log.info("no phone registered: call waits up to ${config.waitForPhoneMs / 1000}s for one")
+            }
+            return fork
+        }
         if (phones.size > 1) {
             // Several main phones: ring them all, first to answer gets the call (forking, RFC 3261 §16).
             val fork = ForkedCall(newCallId().take(8), Party(target), target)
@@ -624,27 +655,40 @@ class SipUserAgent(
         }
         val authHeader = req.headers["Authorization"]
         val cred = authHeader?.let { DigestAuth.parseCredentials(it) }
+        val nc = cred?.nc?.toLongOrNull(16)
+        // A nonce may be reused while it is fresh (RFC 7616 §3.3: clients such as Linphone reuse
+        // it for their next REGISTER, re-INVITE or BYE). Replays are still refused: with qop the
+        // nonce-count must go up on every reuse.
         val ok = cred != null && DigestAuth.verify(cred, method, config.registrarPassword) { nonce ->
             val issuedAt = issuedNonces[nonce]
-            issuedAt != null && now - issuedAt <= nonceTtlMs
+            issuedAt != null && now - issuedAt <= nonceTtlMs &&
+                (cred.qop == null || (nc != null && nc > (nonceLastNc[nonce] ?: 0L)))
         }
         if (ok) {
             authFailTimes.remove(ip); authBanUntil.remove(ip)
             (transport as? ServerTransport)?.trust(from)
-            issuedNonces.remove(cred.nonce)   // single use: a captured request can't be replayed
+            if (nc != null) nonceLastNc[cred.nonce] = nc
             return true
         }
-        // A credential-bearing REGISTER that failed counts toward the ban; a first, challenge-less
-        // REGISTER does not (that is the normal start of the handshake).
-        if (authHeader != null && registrarAuthFailed(ip, now)) {
+        // Right password, but an expired or already-used nonce: ask again with stale=true so the
+        // client retries silently with the new nonce instead of reporting a wrong password.
+        val stale = cred != null && DigestAuth.verify(cred, method, config.registrarPassword) { true }
+        // A credential-bearing request with a wrong password counts toward the ban; a first,
+        // challenge-less one does not (that is the normal start of the handshake), nor does a stale one.
+        if (authHeader != null && !stale && registrarAuthFailed(ip, now)) {
             log.warn("${req.method} brute-force from $ip: banned for ${authBanMs / 1000}s")
             return false
         }
         val nonce = issueNonce(now)
         val resp = buildResponse(req, 401, toTag = newTag())
-        resp.headers.add("WWW-Authenticate", DigestAuth.challengeHeader(config.registrarRealm, nonce))
+        resp.headers.add("WWW-Authenticate", DigestAuth.challengeHeader(config.registrarRealm, nonce, stale))
         transport.send(resp, from)
-        log.info("${req.method} challenged (${if (authHeader == null) "no credentials" else "bad credentials"}) from $ip")
+        val why = when {
+            authHeader == null -> "no credentials"
+            stale -> "stale nonce, password ok"
+            else -> "bad credentials"
+        }
+        log.info("${req.method} challenged ($why) from $ip")
         return false
     }
 
@@ -664,6 +708,7 @@ class SipUserAgent(
     /** Issue a fresh nonce, pruning expired ones so the map cannot grow without bound. */
     private fun issueNonce(now: Long): String {
         issuedNonces.entries.removeAll { now - it.value > nonceTtlMs }
+        nonceLastNc.keys.retainAll(issuedNonces.keys)
         val nonce = DigestAuth.newNonce()
         issuedNonces[nonce] = now
         return nonce
@@ -719,6 +764,22 @@ class SipUserAgent(
         b.expiry = schedule(holdMs) { dropBinding(ip, "registration expired (no refresh for ${holdMs / 1000}s)") }
         setStatus(true, if (bindings.size > 1) "${bindings.size} phones registered" else "phone registered: ${redactNumber(aorUser)}")
         log.info("phone registered: $contactUser @ ${from.address.hostAddress}:${from.port} lease=${granted}s hold=${holdMs / 1000}s (${bindings.size} total)")
+        ringWaitingCalls(b)
+    }
+
+    /** A phone just registered: ring it for every call that was waiting for one. */
+    private fun ringWaitingCalls(b: PhoneBinding) {
+        if (waitingCalls.isEmpty()) return
+        val waiting = waitingCalls.toList()
+        waitingCalls.clear()
+        for (w in waiting) {
+            w.timer.cancel(false)
+            if (w.fork.isOver) continue
+            val child = SipCall(this, LegDirection.OUTBOUND, Party(w.target), w.target, newCallId(), newTag(), b)
+            w.fork.add(child)
+            log.info("phone registered: ringing the waiting call")
+            child.startOutbound(w.target, w.caller)
+        }
     }
 
     private fun dropBinding(ip: String, why: String) {

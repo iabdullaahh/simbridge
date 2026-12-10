@@ -230,6 +230,7 @@ fun ModernScreen(rt: GatewayRuntime, setTakeover: (Boolean) -> Unit, openAdvance
             }
             item { NetworkCard(addresses, cur.localSipPort) }
             item { SecurityCard(rt, cur.registrarPassword) }
+            item { NtfyCard(rt) }
             item { MmsCard(rt) }
             item { ActivityCard(log) }
             item {
@@ -343,6 +344,57 @@ private fun NetworkCard(addresses: List<Pair<Int, String>>, port: Int) {
                     }) { Icon(Icons.Rounded.ContentCopy, stringResource(R.string.copy)) }
                 },
             )
+        }
+    }
+}
+
+/**
+ * Push notifications to the iPhone through ntfy: incoming calls (so the sleeping softphone can be
+ * opened in time), missed calls and texts. Turning it on also makes calls wait for the phone.
+ */
+@Composable
+private fun NtfyCard(rt: GatewayRuntime) {
+    val ctx = LocalContext.current
+    var topic by remember { mutableStateOf(NtfyPush.topic(ctx)) }
+    var server by remember { mutableStateOf(NtfyPush.server(ctx)) }
+    var includeText by remember { mutableStateOf(NtfyPush.includeText(ctx)) }
+    var status by remember { mutableStateOf("") }
+    GroupCard("iPhone notifications (ntfy)") {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+            Text("Pushes incoming calls, missed calls and texts to the free ntfy app on your iPhone. " +
+                "Subscribe to the same topic there. While this is on, an incoming call waits up to 40 s " +
+                "for Linphone to be opened. Anyone who knows the topic can read the messages, so keep it secret.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(value = topic, onValueChange = { topic = it.trim() }, singleLine = true,
+                label = { Text("Topic (empty = off)") }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(4.dp))
+            OutlinedTextField(value = server, onValueChange = { server = it.trim() }, singleLine = true,
+                label = { Text("Server") }, modifier = Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Text("Show the text of SMS (OTPs) in the notification", style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f))
+                Switch(includeText, { includeText = it })
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { topic = NtfyPush.newTopic() }) { Text("New topic") }
+                FilledTonalButton(onClick = {
+                    NtfyPush.save(ctx, topic, server, includeText)
+                    rt.restartSip()
+                    status = if (topic.isBlank()) "Off" else "Saved"
+                }) { Text("Save") }
+                TextButton(onClick = {
+                    NtfyPush.save(ctx, topic, server, includeText)
+                    status = "Sending…"
+                    NtfyPush.test(ctx) { ok, why -> status = if (ok) "Test sent" else "Test failed: $why" }
+                }, enabled = topic.isNotBlank()) { Text("Test") }
+            }
+            if (topic.isNotBlank()) {
+                TextButton(onClick = { copy(ctx, topic); Toast.makeText(ctx, "Topic copied", Toast.LENGTH_SHORT).show() }) {
+                    Text("Copy topic")
+                }
+            }
+            if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
