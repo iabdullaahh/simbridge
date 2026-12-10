@@ -71,14 +71,14 @@ internal class CallAudioTap(
         val app = FileDescriptor()
         var result: ParcelFileDescriptor? = null
         try {
-            openAudio()
+            openAudioAndRecord()
             local = FileDescriptor()
             Os.socketpair(OsConstants.AF_UNIX, OsConstants.SOCK_SEQPACKET, 0, local, app)
             val pfd = ParcelFileDescriptor.dup(app)
             result = pfd
             Os.close(app)
             running = true
-            record.startRecording()
+            if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) record.startRecording()
             check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "record did not start at $rate Hz" }
             // Two frames of silence absorb scheduling jitter between the app and the track.
             check(track.write(ByteArray(frameBytes * 2), 0, frameBytes * 2, AudioTrack.WRITE_NON_BLOCKING) >= 0) {
@@ -119,6 +119,36 @@ internal class CallAudioTap(
             runCatching { Os.close(app) }
             close()
             throw t
+        }
+    }
+
+    /**
+     * Opens the audio paths and starts the recording. On Android 11 the shell user may only start
+     * recording while it is in the foreground, so the shell is brought forward for the start
+     * and the open is retried a few times while that takes effect (see [ShellForeground]).
+     */
+    private fun openAudioAndRecord() {
+        if (!ShellForeground.needed) { openAudio(); return }
+        ShellForeground.enter()
+        try {
+            var attempt = 0
+            while (true) {
+                try {
+                    openAudio()
+                    record.startRecording()
+                    check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "record did not start at $rate Hz" }
+                    Log.i(TAG, "android 11: recording started on try ${attempt + 1}")
+                    return
+                } catch (t: Throwable) {
+                    releaseAudio()
+                    attempt++
+                    if (attempt >= FOREGROUND_TRIES) throw t
+                    Log.i(TAG, "android 11: open try $attempt failed (${describe(t)}); retrying")
+                    SystemClock.sleep(FOREGROUND_RETRY_MS)
+                }
+            }
+        } finally {
+            ShellForeground.exit()
         }
     }
 
@@ -444,6 +474,8 @@ internal class CallAudioTap(
 
     companion object {
         private const val TAG = "VsaTap"
+        private const val FOREGROUND_TRIES = 8
+        private const val FOREGROUND_RETRY_MS = 150L
         private const val VOICE_THRESHOLD = 300
         /** Below this for the first 4 s, the downlink capture delivers no audio at all. */
         private const val SILENT_PEAK = 24
