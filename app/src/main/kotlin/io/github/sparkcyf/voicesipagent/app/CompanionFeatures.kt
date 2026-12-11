@@ -80,6 +80,34 @@ object ContactNames {
 }
 
 /**
+ * Finds an SmsManager that works on Android 11. SmsManager only became a system service in
+ * Android 12, so getSystemService() returns null on the Tecno; use the static getters there.
+ * On dual-SIM phones set to "ask every time" there is no default SMS SIM, so fall back to
+ * the first active SIM.
+ */
+object SmsManagers {
+    @Suppress("DEPRECATION")
+    fun forSub(ctx: Context, subId: Int?): SmsManager? {
+        val sub = subId?.takeIf { it >= 0 } ?: defaultSub(ctx)
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            val base = ctx.getSystemService(SmsManager::class.java)
+            if (base != null) return if (sub != null) runCatching { base.createForSubscriptionId(sub) }.getOrDefault(base) else base
+        }
+        return runCatching { if (sub != null) SmsManager.getSmsManagerForSubscriptionId(sub) else SmsManager.getDefault() }
+            .onFailure { AppLog.w("SmsManager unavailable", it) }.getOrNull()
+    }
+
+    private fun defaultSub(ctx: Context): Int? {
+        val def = android.telephony.SubscriptionManager.getDefaultSmsSubscriptionId()
+        if (def >= 0) return def
+        return runCatching {
+            ctx.getSystemService(android.telephony.SubscriptionManager::class.java)
+                ?.activeSubscriptionInfoList?.firstOrNull()?.subscriptionId
+        }.getOrNull()
+    }
+}
+
+/**
  * Sends an SMS from this phone's SIM on behalf of the main phone. [onResult] fires once when the
  * radio has sent every part; [onDelivered] fires once if the network returns delivery reports
  * (true only when every part was delivered). [subId] picks the SIM on dual-SIM phones.
@@ -97,8 +125,7 @@ object SmsSender {
         }
         val dest = to.filter { it.isDigit() || it == '+' }
         if (dest.length < 3) { onResult(false, "invalid number"); return false }
-        val base = ctx.getSystemService(SmsManager::class.java) ?: run { onResult(false, "no SmsManager"); return false }
-        val sms = if (subId != null) runCatching { base.createForSubscriptionId(subId) }.getOrDefault(base) else base
+        val sms = SmsManagers.forSub(ctx, subId) ?: run { onResult(false, "no SmsManager"); return false }
         val parts = sms.divideMessage(text)
         val token = System.nanoTime().toString()
         val app = ctx.applicationContext

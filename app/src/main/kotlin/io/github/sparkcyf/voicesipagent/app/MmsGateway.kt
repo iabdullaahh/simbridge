@@ -36,10 +36,8 @@ object MmsGateway {
     private fun dir(ctx: Context) = File(ctx.cacheDir, "mms").apply { mkdirs() }
     private fun uriFor(ctx: Context, f: File) = FileProvider.getUriForFile(ctx, "${ctx.packageName}.mms", f)
 
-    private fun smsManager(ctx: Context, subId: Int?): SmsManager {
-        val base = ctx.getSystemService(SmsManager::class.java)
-        return if (subId != null && subId >= 0) runCatching { base.createForSubscriptionId(subId) }.getOrDefault(base) else base
-    }
+    private fun smsManager(ctx: Context, subId: Int?): SmsManager =
+        SmsManagers.forSub(ctx, subId) ?: error("no SmsManager")
 
     // ------------------------------------------------------------ incoming
 
