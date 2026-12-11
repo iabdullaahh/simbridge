@@ -66,7 +66,9 @@ class CellularLeg internal constructor(
             }
             Call.STATE_ACTIVE -> {
                 if (transition(LegState.CONNECTED)) {
-                    endpoint.log("cell $id active")
+                    // HD voice (VoLTE wideband) tells whether a 16 kHz path to the phone is worth having.
+                    val hd = runCatching { call?.details?.hasProperty(Call.Details.PROPERTY_HIGH_DEF_AUDIO) }.getOrNull()
+                    endpoint.log("cell $id active (network HD voice: ${when (hd) { true -> "yes"; false -> "no"; null -> "unknown" }})")
                     // The early (dialing) tap skipped the in-call checks: drop it and open the real one.
                     if (media != null) { audio.invalidate(); publishMedia(null) }
                     if (!endpoint.canTap(this)) return abortAudio("call no longer eligible")

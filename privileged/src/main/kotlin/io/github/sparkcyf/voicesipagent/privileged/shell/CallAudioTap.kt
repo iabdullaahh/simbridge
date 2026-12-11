@@ -365,6 +365,8 @@ internal class CallAudioTap(
     private fun isCellularMode(mode: Int) = mode == AudioManager.MODE_IN_CALL ||
         (Build.VERSION.SDK_INT >= 33 && mode == 5)
 
+    private val leveler = VoiceLeveler()
+
     private fun downLoop() {
         val buf = ByteArray(frameBytes)
         try {
@@ -383,6 +385,7 @@ internal class CallAudioTap(
                 if (p > downPeak) downPeak = p
                 if (p > VOICE_THRESHOLD) downVoiced++
                 if (p > windowDown) windowDown = p
+                leveler.process(buf, frameBytes, p)   // even out the caller's volume, stop clipping
                 check(Os.write(local, buf, 0, frameBytes) == frameBytes) { "short downlink packet write" }
                 if (++downFrames % 250 == 0L) {
                     // Every 5 s: levels only, never audio content.
@@ -447,7 +450,7 @@ internal class CallAudioTap(
     }
 
     fun stats() = "method=$usedMethod rate=$rate frameBytes=$frameBytes down=$downFrames up=$upFrames downPeak=$downPeak upPeak=$upPeak " +
-        "downVoiced=$downVoiced upVoiced=$upVoiced" +
+        "downVoiced=$downVoiced upVoiced=$upVoiced ${leveler.summary()}" +
         " backendFailures=$backendFailures preferred=${if (::track.isInitialized) runCatching { track.preferredDevice?.type }.getOrNull() else null}" +
         " routed=${if (::track.isInitialized) runCatching { track.routedDevice?.type }.getOrNull() else null}" +
         (error?.let { " error=$it" } ?: "")
