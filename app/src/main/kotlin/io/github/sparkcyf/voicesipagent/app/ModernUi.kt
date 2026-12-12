@@ -231,6 +231,7 @@ fun ModernScreen(rt: GatewayRuntime, setTakeover: (Boolean) -> Unit, openAdvance
             item { NetworkCard(addresses, cur.localSipPort) }
             item { SecurityCard(rt, cur.registrarPassword) }
             item { NtfyCard(rt) }
+            item { TrustedCertCard(rt) }
             item { MmsCard(rt) }
             item { ActivityCard(log) }
             item {
@@ -393,6 +394,51 @@ private fun NtfyCard(rt: GatewayRuntime) {
                 TextButton(onClick = { copy(ctx, topic); Toast.makeText(ctx, "Topic copied", Toast.LENGTH_SHORT).show() }) {
                     Text("Copy topic")
                 }
+            }
+            if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun TrustedCertCard(rt: GatewayRuntime) {
+    val ctx = LocalContext.current
+    var name by remember { mutableStateOf(TrustedCert.name(ctx)) }
+    var token by remember { mutableStateOf(TrustedCert.token(ctx)) }
+    var ip by remember { mutableStateOf(TrustedCert.address(ctx).ifBlank { lanAddress() ?: "" }) }
+    var status by remember { mutableStateOf(TrustedCert.describe(ctx)) }
+    var busy by remember { mutableStateOf(false) }
+    // While a certificate is being fetched, show its progress (it takes about a minute).
+    LaunchedEffect(busy) {
+        while (busy) { status = TrustedCert.describe(ctx); kotlinx.coroutines.delay(1000) }
+    }
+    GroupCard("Trusted certificate (Linphone TLS)") {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+            Text("Linphone only accepts a real certificate. Make a free name at duckdns.org, paste the name and " +
+                "token here and tap Get certificate: this phone gets a free Let's Encrypt certificate and renews it " +
+                "by itself. Then use \"Use another SIP app\" again. Needs \"Allow other SIP apps\" on. " +
+                "Address: the IP the iPhone connects to (home Wi-Fi IP, the Tailscale 100.x IP, or a relay server).",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(value = name, onValueChange = { name = it.trim() }, singleLine = true,
+                label = { Text("DuckDNS name (myname.duckdns.org)") }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(4.dp))
+            OutlinedTextField(value = token, onValueChange = { token = it.trim() }, singleLine = true,
+                label = { Text("DuckDNS token") }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(4.dp))
+            OutlinedTextField(value = ip, onValueChange = { ip = it.trim() }, singleLine = true,
+                label = { Text("Address for the name") }, modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(enabled = !busy && name.isNotBlank() && token.isNotBlank(), onClick = {
+                    TrustedCert.save(ctx, name, token, ip)
+                    busy = true
+                    TrustedCert.issue(ctx, rt) { _, msg -> busy = false; status = msg }
+                }) { Text("Get certificate") }
+                TextButton(enabled = !busy && name.isNotBlank() && token.isNotBlank() && ip.isNotBlank(), onClick = {
+                    TrustedCert.save(ctx, name, token, ip)
+                    status = "Updating address…"
+                    TrustedCert.updateAddress(ctx) { ok, msg -> status = if (ok) "Address set: $msg" else "Failed: $msg" }
+                }) { Text("Update address") }
             }
             if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)
         }

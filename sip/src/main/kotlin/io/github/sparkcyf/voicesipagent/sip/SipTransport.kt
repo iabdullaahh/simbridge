@@ -271,11 +271,14 @@ internal class TlsServerTransport(
         // handshake with Android's Conscrypt fails (bad_record_mac) even when both offer 1.2.
         enabledProtocols = if (tls12Only) arrayOf("TLSv1.2")
             else supportedProtocols.filter { it == "TLSv1.3" }.toTypedArray().ifEmpty { arrayOf("TLSv1.2") }
-        // TLS 1.2: forward-secret AEAD suites only (our key is EC P-256, so ECDSA suites).
+        // TLS 1.2: forward-secret AEAD suites only. ECDSA for the gateway's own EC key, RSA for
+        // the Let's Encrypt certificate (an RSA key, so its chain ends at ISRG Root X1).
         val strong = supportedCipherSuites.filter {
             it.startsWith("TLS_AES_") || it.startsWith("TLS_CHACHA20_") ||
                 it == "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256" || it == "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384" ||
-                it == "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"
+                it == "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256" ||
+                it == "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" || it == "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" ||
+                it == "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"
         }
         if (strong.isNotEmpty()) enabledCipherSuites = strong.toTypedArray()
         bind(InetSocketAddress(port), 8)

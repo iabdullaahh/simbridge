@@ -28,7 +28,9 @@ object SipAppProvisioning {
         val t = ByteArray(12).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         token = t; expires = System.currentTimeMillis() + TTL_MS
         if (server == null) Thread({ serve(rt, host) }, "sip-app-provisioning").apply { isDaemon = true }.start()
-        return Account(host, sipPort(rt), USER, pw, "http://$host:$PORT/p/$t.xml")
+        // The QR link itself is always fetched from the LAN address; the account it sets up uses
+        // the DuckDNS name when a trusted certificate is installed.
+        return Account(sipHost(rt, host), sipPort(rt), USER, pw, "http://$host:$PORT/p/$t.xml")
     }
 
     private fun serve(rt: GatewayRuntime, host: String) {
@@ -63,15 +65,26 @@ object SipAppProvisioning {
     /** The TLS port SIP apps use: the TLS 1.2 one when other SIP apps are allowed (it only runs then). */
     private fun sipPort(rt: GatewayRuntime) = if (rt.pairing.legacyUdp) TLS12_PORT else rt.pairing.tlsPort
 
+    /** The trusted name (Let's Encrypt), only meaningful on the TLS 1.2 port that presents it. */
+    private fun trustedName(rt: GatewayRuntime): String? =
+        if (rt.pairing.legacyUdp) TrustedCert.domain(rt.appContext) else null
+
+    private fun sipHost(rt: GatewayRuntime, lanHost: String) = trustedName(rt) ?: lanHost
+
     /** Linphone remote-provisioning XML (lpconfig). */
-    private fun config(rt: GatewayRuntime, host: String): String {
+    private fun config(rt: GatewayRuntime, lanHost: String): String {
         val port = sipPort(rt)
         val pw = esc(rt.settings.registrarPassword)
+        // With a trusted certificate Linphone checks it fully; otherwise it has to be told not to
+        // (which current Linphone versions ignore, hence the trusted certificate).
+        val trusted = trustedName(rt) != null
+        val host = sipHost(rt, lanHost)
+        val verify = if (trusted) "1" else "0"
         return """<?xml version="1.0" encoding="UTF-8"?>
 <config xmlns="http://www.linphone.org/xsds/lpconfig.xsd">
   <section name="sip">
-    <entry name="verify_server_certs">0</entry>
-    <entry name="verify_server_cn">0</entry>
+    <entry name="verify_server_certs">$verify</entry>
+    <entry name="verify_server_cn">$verify</entry>
     <entry name="media_encryption">srtp</entry>
     <entry name="media_encryption_mandatory">1</entry>
   </section>

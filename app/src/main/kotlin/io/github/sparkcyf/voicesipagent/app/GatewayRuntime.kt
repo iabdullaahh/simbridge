@@ -94,6 +94,8 @@ data class HealthState(
  */
 class GatewayRuntime private constructor(context: Context) {
     private val app = context.applicationContext
+    /** Application context, for helpers that keep their own settings (e.g. [TrustedCert]). */
+    val appContext: Context get() = app
     private val worker = newWorker()
     @Volatile private var boostedSession: Any? = null
     /** Runs [block] on the gateway worker thread (control, SIP, privileged calls). */
@@ -207,6 +209,7 @@ class GatewayRuntime private constructor(context: Context) {
         started = true
         watchBattery()
         control.start()
+        TrustedCert.startRenewals(app, this)
         cellular.onCallsChanged = { snapshot ->
             _health.update { it.copy(calls = snapshot, inCallServiceBound = CellularEndpoint.isInCallServiceBound) }
             worker.execute {
@@ -628,7 +631,7 @@ class GatewayRuntime private constructor(context: Context) {
                     waitForPhoneMs = if (s.serverMode && NtfyPush.enabled(app)) WAIT_FOR_PHONE_MS else 0,
                     // Device-in-itself: SimBridge phones use pinned TLS + SRTP; plain UDP only if
                     // the user allows other SIP apps. Nothing is accepted over mobile data.
-                    tls = if (s.serverMode) runCatching { TlsSettings(pairing.serverContext(), pairing.tlsPort, legacyPort = SipAppProvisioning.TLS12_PORT) }
+                    tls = if (s.serverMode) runCatching { TlsSettings(pairing.serverContext(), pairing.tlsPort, legacyPort = SipAppProvisioning.TLS12_PORT, legacySslContext = TrustedCert.sslContext(app)) }
                         .onFailure { AppLog.w("TLS unavailable", it) }.getOrNull() else null,
                     udpEnabled = !s.serverMode || pairing.legacyUdp,
                     sourceFilter = if (s.serverMode) LanSourceFilter(LanSourceFilter::notMobile) else null,

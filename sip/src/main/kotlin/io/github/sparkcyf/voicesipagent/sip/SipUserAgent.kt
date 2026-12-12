@@ -145,8 +145,8 @@ class SipUserAgent(
                 val tlsCfg = config.tls
                 val legacy = if (config.udpEnabled && tlsCfg != null) tlsCfg.legacyPort?.let { lp ->
                     try {
-                        TlsServerTransport(lp, tlsCfg.sslContext, log, config.sourceFilter, handler, onTlsClosed, tls12Only = true)
-                            .also { log.info("TLS 1.2 port for SIP apps: $lp") }
+                        TlsServerTransport(lp, tlsCfg.legacySslContext ?: tlsCfg.sslContext, log, config.sourceFilter, handler, onTlsClosed, tls12Only = true)
+                            .also { log.info("TLS 1.2 port for SIP apps: $lp (" + (if (tlsCfg.legacySslContext != null) "trusted certificate" else "self-made certificate") + ")") }
                     } catch (t: Throwable) { log.warn("TLS 1.2 port $lp unavailable", t); null }
                 } else null
                 ServerTransport(udp, tls, legacy)
