@@ -697,7 +697,9 @@ class SipUserAgent(
      */
     private fun requestAuthPassed(req: SipRequest, from: InetSocketAddress, method: String): Boolean {
         if (config.registrarPassword.isEmpty()) return true
-        val ip = from.address?.hostAddress ?: ""
+        // Everyone behind the relay shares its address: ban per connection there, or a stranger
+        // guessing passwords through the relay would lock the real phone out too.
+        val ip = (from.address?.hostAddress ?: "") + if (isRelayPeer(from.address)) ":${from.port}" else ""
         val now = System.currentTimeMillis()
         authBanUntil[ip]?.let { until ->
             if (now < until) {
@@ -902,8 +904,23 @@ class SipUserAgent(
 
     internal fun contactUri(): String {
         val proto = viaProto()
-        return "sip:$localUser@$localIp:${portFor(proto)}" + if (proto == "TLS") ";transport=tls" else ""
+        return "sip:$localUser@${advertisedIp()}:${portFor(proto)}" + if (proto == "TLS") ";transport=tls" else ""
     }
+
+    /** A phone reaching us through the relay: it arrives from a Tailscale (100.64.0.0/10) address. */
+    internal fun isRelayPeer(addr: java.net.InetAddress?): Boolean {
+        if (config.relayPublicAddress.isNullOrBlank() || addr !is java.net.Inet4Address) return false
+        val b = addr.address
+        return (b[0].toInt() and 0xff) == 100 && (b[1].toInt() and 0xc0) == 64
+    }
+
+    /** The address a peer must use for us: the relay's public one for relayed phones. */
+    internal fun advertisedIpFor(peer: InetSocketAddress?): String {
+        val target = peer ?: if (::serverAddr.isInitialized) serverAddr else null
+        return if (target != null && isRelayPeer(target.address)) config.relayPublicAddress!! else localIp
+    }
+
+    private fun advertisedIp(): String = advertisedIpFor(null)
 
     /**
      * The port the peer must use to reach us over [proto]. A server with both UDP and TLS listens
@@ -934,7 +951,7 @@ class SipUserAgent(
     ): SipRequest {
         val h = SipHeaders()
         val proto = viaProto()
-        h.add("Via", "SIP/2.0/$proto $localIp:${portFor(proto)};branch=$branch;rport")
+        h.add("Via", "SIP/2.0/$proto ${advertisedIp()}:${portFor(proto)};branch=$branch;rport")
         routes.forEach { h.add("Route", it) }
         h.add("Max-Forwards", "70")
         h.add("From", from.toString())

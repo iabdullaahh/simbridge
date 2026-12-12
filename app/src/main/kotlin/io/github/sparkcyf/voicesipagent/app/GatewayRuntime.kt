@@ -637,6 +637,7 @@ class GatewayRuntime private constructor(context: Context) {
                     sourceFilter = if (s.serverMode) LanSourceFilter(LanSourceFilter::notMobile) else null,
                     srtp = if (s.serverMode && !pairing.legacyUdp) SrtpMode.REQUIRED else SrtpMode.OPTIONAL,
                     authEveryRequest = true,
+                    relayPublicAddress = if (s.serverMode) TrustedCert.relayAddress(app) else null,
                     codecs = if (s.serverMode && pairing.hdVoice) listOf(AudioCodec.L16_16K, AudioCodec.PCMU, AudioCodec.PCMA)
                         else listOf(AudioCodec.PCMU, AudioCodec.PCMA),
                 ),

@@ -73,6 +73,13 @@ data class SipConfig(
     val sourceFilter: ((InetAddress) -> Boolean)? = null,
     /** Server mode: require digest credentials on every out-of-dialog INVITE and MESSAGE too. */
     val authEveryRequest: Boolean = true,
+    /**
+     * Public IPv4 of a relay server (e.g. a cloud VM) that forwards SIP/TLS and RTP to this phone
+     * over Tailscale. Phones that reach us through it (they arrive from a Tailscale 100.64/10
+     * address) are told this address for SIP and audio, and their audio is sent back the way it
+     * came. Null = no relay.
+     */
+    val relayPublicAddress: String? = null,
     /** Client TLS: keep-alive ping interval (RFC 5626 CRLF). */
     val keepAliveSec: Int = 120,
 )

@@ -437,7 +437,7 @@ private fun TrustedCertCard(rt: GatewayRuntime) {
                 TextButton(enabled = !busy && name.isNotBlank() && token.isNotBlank() && ip.isNotBlank(), onClick = {
                     TrustedCert.save(ctx, name, token, ip)
                     status = "Updating address…"
-                    TrustedCert.updateAddress(ctx) { ok, msg -> status = if (ok) "Address set: $msg" else "Failed: $msg" }
+                    TrustedCert.updateAddress(ctx, rt) { ok, msg -> status = if (ok) "Address set: $msg" else "Failed: $msg" }
                 }) { Text("Update address") }
             }
             if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)

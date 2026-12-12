@@ -495,6 +495,7 @@ internal class SipCall(
         payloadType = sdp.payloadFor(codec),
         telephoneEventPt = sdp.telephoneEventPt(codec.clockRate),
         sendEnabled = !sdp.isOnHold && sdp.port != 0,
+        latch = peerAddr?.let { ua.isRelayPeer(it.address) } == true,
         srtpTx = if (canSrtp(sdp)) srtpTx else null,
         srtpRx = if (canSrtp(sdp)) rxContext(sdp) else null,
     )
@@ -518,7 +519,7 @@ internal class SipCall(
     private fun localSdp(
         codecs: List<Pair<Int, io.github.sparkcyf.voicesipagent.sip.media.AudioCodec>>, tePt: Int?, direction: String,
         crypto: SdpCrypto? = null, savp: Boolean = true,
-    ): String = Sdp.build(sdpSessionId, sdpVersion++, ua.localIp, rtpSocket?.localPort ?: 0, codecs, tePt, direction, crypto, savp)
+    ): String = Sdp.build(sdpSessionId, sdpVersion++, ua.advertisedIpFor(peerAddr), rtpSocket?.localPort ?: 0, codecs, tePt, direction, crypto, savp)
 
     private fun parseDtmfInfo(req: SipRequest): Pair<Char, Int>? {
         val type = req.contentType ?: return null

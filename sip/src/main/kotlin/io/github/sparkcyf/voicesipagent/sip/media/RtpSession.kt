@@ -20,6 +20,11 @@ data class RtpParams(
     /** SRTP contexts (null = plain RTP). Kept per call, so re-INVITEs don't reset their state. */
     val srtpTx: SrtpContext? = null,
     val srtpRx: SrtpContext? = null,
+    /**
+     * Symmetric RTP: send to wherever the peer's (authenticated) packets come from instead of the
+     * SDP address. For phones behind a relay/NAT, whose SDP address is a private one we can't reach.
+     */
+    val latch: Boolean = false,
 )
 
 /**
@@ -46,6 +51,8 @@ class RtpSession(
     private var firstPacket = true
 
     @Volatile private var closed = false
+    /** Where the peer's packets really come from (only with [RtpParams.latch]). */
+    @Volatile private var latched: InetSocketAddress? = null
     private var remoteSsrc: Int? = null
     private val rxDtmf = DtmfRx(params.codec.clockRate / 1000)
     private val rxThread = Thread(::receiveLoop, "rtp-rx-${socket.localPort}").apply { isDaemon = true }
@@ -136,7 +143,7 @@ class RtpSession(
         val out = p.srtpTx?.protect(sendBuf, len) ?: len
         if (out < 0) return
         try {
-            socket.send(DatagramPacket(sendBuf, out, p.remote))
+            socket.send(DatagramPacket(sendBuf, out, (if (p.latch) latched else null) ?: p.remote))
             packetsSent++
         } catch (_: Exception) {
             // Transient network errors must not kill the clock thread; RTP timeout handles real loss.
@@ -158,10 +165,15 @@ class RtpSession(
             val p = params
             var len = pkt.length
             if (len < 12 || (buf[0].toInt() and 0xc0) != 0x80) continue
-            if (pkt.address != p.remote.address && !isSameHostFallback(pkt.address, p.remote.address)) continue
+            if (!p.latch && pkt.address != p.remote.address && !isSameHostFallback(pkt.address, p.remote.address)) continue
             if (p.srtpRx != null) {
                 len = p.srtpRx.unprotect(buf, len)
                 if (len < 0) { authFailures++; continue }   // forged, replayed or corrupted
+            }
+            // Latch onto the real source only after the packet passed SRTP authentication (when on).
+            if (p.latch) {
+                val src = InetSocketAddress(pkt.address, pkt.port)
+                if (latched != src) latched = src
             }
             val cc = buf[0].toInt() and 0x0f
             val hasExt = (buf[0].toInt() and 0x10) != 0

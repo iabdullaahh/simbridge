@@ -34,6 +34,20 @@ object TrustedCert {
 
     fun configured(ctx: Context) = name(ctx).isNotBlank() && token(ctx).isNotBlank()
 
+    /**
+     * The relay server's public IPv4 when the name points at one (not a home/LAN or Tailscale
+     * address): phones then reach this phone through that server, and SIP must advertise it.
+     */
+    fun relayAddress(ctx: Context): String? {
+        val ip = address(ctx).trim()
+        val parts = ip.split('.').mapNotNull { it.toIntOrNull() }
+        if (parts.size != 4 || parts.any { it !in 0..255 }) return null
+        val (a, b) = parts[0] to parts[1]
+        val private = a == 10 || a == 127 || a == 0 || (a == 172 && b in 16..31) || (a == 192 && b == 168) ||
+            (a == 169 && b == 254) || (a == 100 && b in 64..127) || a >= 224
+        return if (private) null else ip
+    }
+
     fun save(ctx: Context, name: String, token: String, ip: String) {
         prefs(ctx).edit().putString("name", DuckDns.sub(name)).putString("token", token.trim()).putString("ip", ip.trim()).apply()
     }
@@ -98,10 +112,16 @@ object TrustedCert {
     }
 
     /** Only updates the address record (e.g. after the home IP or the Tailscale IP changed). */
-    fun updateAddress(ctx: Context, done: (Boolean, String) -> Unit) {
+    fun updateAddress(ctx: Context, rt: GatewayRuntime, done: (Boolean, String) -> Unit) {
         val app = ctx.applicationContext
         Thread({
             val r = runCatching { DuckDns(name(app), token(app)).setAddress(address(app)) }
+            // Switching between home and relay changes what SIP advertises: apply it now.
+            if (r.isSuccess) {
+                AppLog.i("cert: ${DuckDns.fqdn(name(app))} now points at ${address(app)}" +
+                    (relayAddress(app)?.let { " (relay server)" } ?: ""))
+                rt.restartSip()
+            }
             main.post { done(r.isSuccess, r.exceptionOrNull()?.message ?: "${DuckDns.fqdn(name(app))} → ${address(app)}") }
         }, "duckdns").apply { isDaemon = true }.start()
     }
