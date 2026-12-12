@@ -75,6 +75,14 @@ internal class SipCall(
     private fun canSrtp(sdp: SdpAudio): Boolean =
         localKey != null && sdp.crypto != null && SrtpContext.fromInline(sdp.crypto.inlineKey) != null
 
+    /**
+     * Offer RTP/SAVP (SRTP only) rather than RTP/AVP + a=crypto. Always under a REQUIRED policy, and
+     * also to a phone on TLS: Linphone over TLS keeps SRTP mandatory and answers an RTP/AVP offer
+     * with 488 Not Acceptable Here, so incoming calls were cancelled at once.
+     */
+    private fun offerSavp(): Boolean = config.srtp == SrtpMode.REQUIRED ||
+        (localKey != null && peerAddr?.let { runCatching { ua.transport.reliableFor(it) }.getOrDefault(false) } == true)
+
     /** False if policy requires SRTP and the peer's SDP doesn't provide it. */
     private fun srtpAcceptable(sdp: SdpAudio): Boolean = config.srtp != SrtpMode.REQUIRED || canSrtp(sdp)
 
@@ -165,7 +173,7 @@ internal class SipCall(
         auth?.let { req.headers.add(it.first, it.second) }
         req.headers.add("Content-Type", "application/sdp")
         req.body = localSdp(config.codecs.map { it.payloadType to it }, Sdp.DEFAULT_TE_PT, "sendrecv",
-            cryptoFor(null), savp = config.srtp == SrtpMode.REQUIRED).toByteArray()
+            cryptoFor(null), savp = offerSavp()).toByteArray()
         req.headers.remove("Accept")
         inviteReq = req
         inviteTx = ua.sendClient(req, peerAddr) { r -> onInviteResponse(req, r) }
@@ -399,7 +407,7 @@ internal class SipCall(
             // Offerless re-INVITE: we offer what we have; the answer arrives in the ACK.
             resp.headers.add("Content-Type", "application/sdp")
             resp.body = localSdp(listOf(cur.payloadType to cur.codec), cur.telephoneEventPt, "sendrecv",
-                if (cur.srtpTx != null) cryptoFor(null) else null, config.srtp == SrtpMode.REQUIRED).toByteArray()
+                if (cur.srtpTx != null) cryptoFor(null) else null, offerSavp()).toByteArray()
         }
         if (isInvite) awaitingAck = tx
         tx.respond(resp)

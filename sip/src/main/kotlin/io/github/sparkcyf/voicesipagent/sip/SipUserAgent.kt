@@ -82,6 +82,8 @@ class SipUserAgent(
     private var regAuthAttempts = 0
     private var started = false
     private var stopping = false
+    /** Set at once by [stop] (not via the UA thread), so a start that is still binding gives up. */
+    @Volatile private var stopRequested = false
 
     // Registrar auth (server mode). All touched only from the single sip-ua executor thread.
     private val issuedNonces = HashMap<String, Long>()          // nonce -> issuedAt (ms)
@@ -122,7 +124,12 @@ class SipUserAgent(
 
     // ---------------------------------------------------------------- lifecycle
 
-    fun start() = post {
+    fun start() {
+        stopRequested = false
+        startNow()
+    }
+
+    private fun startNow() = post {
         if (started) return@post
         started = true
         stopping = false
@@ -186,6 +193,7 @@ class SipUserAgent(
 
     /** Unregisters, hangs up all calls and releases sockets. Blocks up to [timeoutMs]. */
     fun stop(timeoutMs: Long = 2000) {
+        stopRequested = true
         val done = CountDownLatch(1)
         post {
             if (!started) { done.countDown(); return@post }
@@ -207,6 +215,10 @@ class SipUserAgent(
         // same ports. Skip the wait if we are on the UA thread itself (it would only time out).
         if (Thread.currentThread().name != UA_THREAD) {
             runCatching { executor.awaitTermination(timeoutMs, TimeUnit.MILLISECONDS) }
+            // If the UA thread was still busy (e.g. binding), close the sockets from here: a
+            // stack left listening after stop() keeps the ports and silently swallows the phone's
+            // requests, while every new stack fails with EADDRINUSE. close() is idempotent.
+            if (::transport.isInitialized) runCatching { transport.close() }
         }
     }
 
@@ -217,8 +229,15 @@ class SipUserAgent(
     private fun <T> bindWithRetry(open: () -> T): T {
         var attempt = 0
         while (true) {
+            if (stopRequested) throw IllegalStateException("stopped before the ports were opened")
             try {
-                return open()
+                val opened = open()
+                if (stopRequested) {
+                    // stop() came while we were binding: release at once instead of lingering.
+                    (opened as? SipTransport)?.close()
+                    throw IllegalStateException("stopped while opening the ports")
+                }
+                return opened
             } catch (e: java.net.BindException) {
                 attempt++
                 if (attempt >= BIND_ATTEMPTS) throw e
@@ -958,7 +977,7 @@ class SipUserAgent(
     companion object {
         const val CONTROL_TYPE = "application/vnd.simbridge+json"
         private const val UA_THREAD = "sip-ua"
-        private const val BIND_ATTEMPTS = 10
+        private const val BIND_ATTEMPTS = 30
         private const val BIND_RETRY_MS = 300L
 
         /** Calls [cb] once: true as soon as one of [n] sends succeeded, false when all failed. */
