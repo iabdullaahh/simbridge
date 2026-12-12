@@ -201,8 +201,16 @@ internal class SipConnection(
         try {
             if (handshakeHere) {
                 socket.soTimeout = 10_000          // don't let a silent client pin a thread
-                socket.startHandshake()
+                try {
+                    socket.startHandshake()
+                } catch (e: Exception) {
+                    log.warn("TLS handshake with $remote failed: ${e.message}")
+                    throw e
+                }
                 socket.soTimeout = 0
+                runCatching { socket.session }.getOrNull()?.let {
+                    log.info("TLS from $remote: ${it.protocol} ${it.cipherSuite}")
+                }
             }
             val reader = SipStreamReader(socket.inputStream).also {
                 this.reader = it
@@ -257,7 +265,17 @@ internal class TlsServerTransport(
 ) {
     private val server: SSLServerSocket = (sslContext.serverSocketFactory.createServerSocket() as SSLServerSocket).apply {
         reuseAddress = true
-        enabledProtocols = supportedProtocols.filter { it == "TLSv1.3" }.toTypedArray().ifEmpty { arrayOf("TLSv1.2") }
+        // TLS 1.3 for the SimBridge app, TLS 1.2 too for third-party SIP apps: Linphone's
+        // mbedTLS fails the TLS 1.3 handshake with Android's Conscrypt (bad_record_mac).
+        enabledProtocols = supportedProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }.toTypedArray()
+            .ifEmpty { arrayOf("TLSv1.2") }
+        // TLS 1.2: forward-secret AEAD suites only (our key is EC P-256, so ECDSA suites).
+        val strong = supportedCipherSuites.filter {
+            it.startsWith("TLS_AES_") || it.startsWith("TLS_CHACHA20_") ||
+                it == "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256" || it == "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384" ||
+                it == "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"
+        }
+        if (strong.isNotEmpty()) enabledCipherSuites = strong.toTypedArray()
         bind(InetSocketAddress(port), 8)
     }
     private val conns = ConcurrentHashMap<InetSocketAddress, SipConnection>()

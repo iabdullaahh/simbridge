@@ -688,7 +688,10 @@ class SipUserAgent(
             stale -> "stale nonce, password ok"
             else -> "bad credentials"
         }
-        log.info("${req.method} challenged ($why) from $ip")
+        // The first, credential-less request is the normal start of digest auth (Linphone does it
+        // for every chat receipt): keep it out of the visible log.
+        if (authHeader == null) log.trace("${req.method} challenged ($why) from $ip")
+        else log.info("${req.method} challenged ($why) from $ip")
         return false
     }
 
