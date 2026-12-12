@@ -12,6 +12,8 @@ import java.security.SecureRandom
  */
 object SipAppProvisioning {
     const val PORT = 5064
+    /** TLS 1.2-only SIP port for these apps: Linphone's TLS 1.3 handshake fails against Android's. */
+    const val TLS12_PORT = 5065
     const val USER = "sipapp"
     private const val TTL_MS = 10 * 60_000L
     @Volatile private var token: String? = null
@@ -26,7 +28,7 @@ object SipAppProvisioning {
         val t = ByteArray(12).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         token = t; expires = System.currentTimeMillis() + TTL_MS
         if (server == null) Thread({ serve(rt, host) }, "sip-app-provisioning").apply { isDaemon = true }.start()
-        return Account(host, rt.pairing.tlsPort, USER, pw, "http://$host:$PORT/p/$t.xml")
+        return Account(host, sipPort(rt), USER, pw, "http://$host:$PORT/p/$t.xml")
     }
 
     private fun serve(rt: GatewayRuntime, host: String) {
@@ -58,9 +60,12 @@ object SipAppProvisioning {
 
     private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
+    /** The TLS port SIP apps use: the TLS 1.2 one when other SIP apps are allowed (it only runs then). */
+    private fun sipPort(rt: GatewayRuntime) = if (rt.pairing.legacyUdp) TLS12_PORT else rt.pairing.tlsPort
+
     /** Linphone remote-provisioning XML (lpconfig). */
     private fun config(rt: GatewayRuntime, host: String): String {
-        val port = rt.pairing.tlsPort
+        val port = sipPort(rt)
         val pw = esc(rt.settings.registrarPassword)
         return """<?xml version="1.0" encoding="UTF-8"?>
 <config xmlns="http://www.linphone.org/xsds/lpconfig.xsd">
