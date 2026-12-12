@@ -262,13 +262,15 @@ internal class TlsServerTransport(
     private val onMessage: (SipMessage, InetSocketAddress) -> Unit,
     /** A phone's connection closed: it is gone until it connects again. */
     private val onConnectionClosed: (InetSocketAddress) -> Unit = {},
+    /** TLS 1.2 only: the port for third-party SIP apps (Linphone's TLS 1.3 fails against Conscrypt). */
+    private val tls12Only: Boolean = false,
 ) {
     private val server: SSLServerSocket = (sslContext.serverSocketFactory.createServerSocket() as SSLServerSocket).apply {
         reuseAddress = true
-        // TLS 1.3 for the SimBridge app, TLS 1.2 too for third-party SIP apps: Linphone's
-        // mbedTLS fails the TLS 1.3 handshake with Android's Conscrypt (bad_record_mac).
-        enabledProtocols = supportedProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }.toTypedArray()
-            .ifEmpty { arrayOf("TLSv1.2") }
+        // SimBridge app: TLS 1.3. Third-party port: TLS 1.2 only, because Linphone's TLS 1.3
+        // handshake with Android's Conscrypt fails (bad_record_mac) even when both offer 1.2.
+        enabledProtocols = if (tls12Only) arrayOf("TLSv1.2")
+            else supportedProtocols.filter { it == "TLSv1.3" }.toTypedArray().ifEmpty { arrayOf("TLSv1.2") }
         // TLS 1.2: forward-secret AEAD suites only (our key is EC P-256, so ECDSA suites).
         val strong = supportedCipherSuites.filter {
             it.startsWith("TLS_AES_") || it.startsWith("TLS_CHACHA20_") ||
@@ -339,24 +341,32 @@ internal class TlsServerTransport(
 internal class ServerTransport(
     private val udp: UdpSipTransport?,
     private val tls: TlsServerTransport?,
+    /** TLS 1.2 port for third-party SIP apps (only when they are allowed). */
+    private val tlsLegacy: TlsServerTransport? = null,
 ) : SipTransport {
     override val localPort: Int get() = tls?.localPort ?: udp!!.localPort
     val udpPort: Int? get() = udp?.localPort
     val tlsPort: Int? get() = tls?.localPort
+    val tlsLegacyPort: Int? get() = tlsLegacy?.localPort
 
-    override fun start() { udp?.start(); tls?.start() }
-    override fun protoFor(to: InetSocketAddress) = if (tls?.has(to) == true) "TLS" else "UDP"
-    override fun reliableFor(to: InetSocketAddress) = tls?.has(to) == true
+    private fun tlsHas(to: InetSocketAddress) = tls?.has(to) == true || tlsLegacy?.has(to) == true
+    /** The TLS port [to] is connected on, so Contact/Via send it back to the same listener. */
+    fun tlsPortFor(to: InetSocketAddress): Int? = if (tlsLegacy?.has(to) == true) tlsLegacy.localPort else tls?.localPort
+
+    override fun start() { udp?.start(); tls?.start(); tlsLegacy?.start() }
+    override fun protoFor(to: InetSocketAddress) = if (tlsHas(to)) "TLS" else "UDP"
+    override fun reliableFor(to: InetSocketAddress) = tlsHas(to)
 
     override fun send(msg: SipMessage, to: InetSocketAddress) {
         if (tls?.send(msg, to) == true) return
+        if (tlsLegacy?.send(msg, to) == true) return
         udp?.send(msg, to)
     }
 
-    fun reapIdle(idleMs: Long) { tls?.reapIdle(idleMs) }
-    fun trust(from: InetSocketAddress) { tls?.trust(from) }
+    fun reapIdle(idleMs: Long) { tls?.reapIdle(idleMs); tlsLegacy?.reapIdle(idleMs) }
+    fun trust(from: InetSocketAddress) { tls?.trust(from); tlsLegacy?.trust(from) }
 
-    override fun close() { udp?.close(); tls?.close() }
+    override fun close() { udp?.close(); tls?.close(); tlsLegacy?.close() }
 }
 
 /**

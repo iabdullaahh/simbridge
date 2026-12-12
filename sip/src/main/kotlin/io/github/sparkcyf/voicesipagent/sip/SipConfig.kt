@@ -77,7 +77,8 @@ data class SipConfig(
     val keepAliveSec: Int = 120,
 )
 
-data class TlsSettings(val sslContext: SSLContext, val port: Int)
+/** [legacyPort]: an extra TLS 1.2-only port for third-party SIP apps such as Linphone (null = off). */
+data class TlsSettings(val sslContext: SSLContext, val port: Int, val legacyPort: Int? = null)
 
 /** SRTP policy for calls (RFC 3711 + SDES keys in SDP; only safe over an encrypted signalling transport). */
 enum class SrtpMode { OFF, OPTIONAL, REQUIRED }

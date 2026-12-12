@@ -132,17 +132,24 @@ class SipUserAgent(
                 val udp = if (config.udpEnabled || config.tls == null) UdpSipTransport(config.localPort, log, config.sourceFilter, handler) else null
                 // If TLS cannot bind, release the UDP socket we just opened: a leaked socket would
                 // keep the port busy and make every later restart fail with EADDRINUSE.
+                val onTlsClosed: (InetSocketAddress) -> Unit = { addr ->
+                    post { bindings.values.filter { b -> b.addr == addr }.forEach { b -> dropBinding(b.ip, "disconnected") } }
+                }
                 val tls = try {
-                    config.tls?.let {
-                        TlsServerTransport(it.port, it.sslContext, log, config.sourceFilter, handler) { addr ->
-                            post { bindings.values.filter { b -> b.addr == addr }.forEach { b -> dropBinding(b.ip, "disconnected") } }
-                        }
-                    }
+                    config.tls?.let { TlsServerTransport(it.port, it.sslContext, log, config.sourceFilter, handler, onTlsClosed) }
                 } catch (t: Throwable) {
                     udp?.close()
                     throw t
                 }
-                ServerTransport(udp, tls)
+                // Third-party apps over TLS 1.2: optional, so a busy port must not stop the gateway.
+                val tlsCfg = config.tls
+                val legacy = if (config.udpEnabled && tlsCfg != null) tlsCfg.legacyPort?.let { lp ->
+                    try {
+                        TlsServerTransport(lp, tlsCfg.sslContext, log, config.sourceFilter, handler, onTlsClosed, tls12Only = true)
+                            .also { log.info("TLS 1.2 port for SIP apps: $lp") }
+                    } catch (t: Throwable) { log.warn("TLS 1.2 port $lp unavailable", t); null }
+                } else null
+                ServerTransport(udp, tls, legacy)
             }
             executor.scheduleWithFixedDelay({ (transport as? ServerTransport)?.reapIdle(15 * 60_000L) }, 15, 15, TimeUnit.SECONDS)
         } else if (config.tls != null) {
@@ -861,7 +868,7 @@ class SipUserAgent(
         val st = if (::transport.isInitialized) transport as? ServerTransport else null
         return when {
             st == null -> localPort
-            proto == "TLS" -> st.tlsPort ?: localPort
+            proto == "TLS" -> (if (::serverAddr.isInitialized) st.tlsPortFor(serverAddr) else st.tlsPort) ?: localPort
             else -> st.udpPort ?: localPort
         }
     }

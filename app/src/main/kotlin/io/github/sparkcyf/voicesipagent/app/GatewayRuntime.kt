@@ -628,7 +628,7 @@ class GatewayRuntime private constructor(context: Context) {
                     waitForPhoneMs = if (s.serverMode && NtfyPush.enabled(app)) WAIT_FOR_PHONE_MS else 0,
                     // Device-in-itself: SimBridge phones use pinned TLS + SRTP; plain UDP only if
                     // the user allows other SIP apps. Nothing is accepted over mobile data.
-                    tls = if (s.serverMode) runCatching { TlsSettings(pairing.serverContext(), pairing.tlsPort) }
+                    tls = if (s.serverMode) runCatching { TlsSettings(pairing.serverContext(), pairing.tlsPort, legacyPort = pairing.tlsPort + 1) }
                         .onFailure { AppLog.w("TLS unavailable", it) }.getOrNull() else null,
                     udpEnabled = !s.serverMode || pairing.legacyUdp,
                     sourceFilter = if (s.serverMode) LanSourceFilter(LanSourceFilter::notMobile) else null,
