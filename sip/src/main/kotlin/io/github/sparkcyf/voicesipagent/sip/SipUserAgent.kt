@@ -553,9 +553,23 @@ class SipUserAgent(
     /** Phone -> cellular SMS: Request-URI user is the destination number, body is the text. */
     private fun onPhoneMessage(req: SipRequest, tx: ServerTransaction) {
         val target = SipUri.parse(req.uri)?.user ?: req.to?.sipUri?.user
-        val text = req.bodyText.trim()
-        val ctype = req.headers["Content-Type"]?.lowercase().orEmpty()
+        var text = req.bodyText.trim()
+        var ctype = req.headers["Content-Type"]?.lowercase().orEmpty()
         if (ctype.startsWith(CONTROL_TYPE)) { onControl(req, tx); return }
+        // Linphone's chat side traffic: "typing…" notices, and delivery/read receipts (IMDN) inside
+        // a CPIM wrapper. Answer them 200 and drop them; refusing them (415) made Linphone resend
+        // them forever and leave its messages "sending". A text inside CPIM is unwrapped and sent.
+        if (ctype.startsWith("application/im-iscomposing")) { tx.respond(buildResponse(req, 200, toTag = newTag())); return }
+        if (ctype.startsWith("message/cpim")) {
+            val (innerType, innerBody) = unwrapCpim(req.bodyText)
+            if (!innerType.startsWith("text/plain")) {
+                tx.respond(buildResponse(req, 200, toTag = newTag()))
+                if (!innerType.startsWith("message/imdn")) log.info("chat content '$innerType' from phone ignored")
+                return
+            }
+            ctype = innerType
+            text = innerBody.trim()
+        }
         if (ctype.isNotEmpty() && !ctype.startsWith("text/plain")) {
             tx.respond(buildResponse(req, 415, toTag = newTag()))
             return
@@ -567,6 +581,19 @@ class SipUserAgent(
         val ok = runCatching { outgoingMessageHandler?.invoke(target, text, TextMeta.readFrom(req.headers)) == true }.getOrDefault(false)
         tx.respond(buildResponse(req, if (ok) 202 else 480, toTag = newTag()))
         log.info("SMS from phone to ${redactNumber(target)} ${if (ok) "accepted" else "refused"}")
+    }
+
+    /**
+     * CPIM (RFC 3862): CPIM headers, a blank line, MIME headers, a blank line, then the content.
+     * Returns the inner content type (lower case, "" if none) and the content.
+     */
+    private fun unwrapCpim(body: String): Pair<String, String> {
+        val norm = body.replace("\r\n", "\n")
+        val parts = norm.split("\n\n", limit = 3)
+        if (parts.size < 3) return "" to ""
+        val innerType = parts[1].lines().firstOrNull { it.trim().startsWith("content-type:", ignoreCase = true) }
+            ?.substringAfter(':')?.trim()?.lowercase().orEmpty()
+        return innerType to parts[2]
     }
 
     /** Client mode: a text relayed by the gateway (an incoming SMS or a gateway alert). */

@@ -773,6 +773,9 @@ class GatewayRuntime private constructor(context: Context) {
     private val noAnswer = java.util.concurrent.ConcurrentHashMap<Int, Runnable>()
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
+    /** Sessions a missed call was already reported for. */
+    private val missedReported = java.util.Collections.synchronizedSet(HashSet<Int>())
+
     /** Sessions an "incoming call" push was already sent for. */
     private val pushedSessions = java.util.Collections.synchronizedSet(HashSet<Int>())
 
@@ -816,7 +819,9 @@ class GatewayRuntime private constructor(context: Context) {
         val reached = reachedPhone.remove(s.id)
         // Rejected by a block rule: no outbound leg and already reported.
         if (s.outbound == null) return
-        if (!reached && s.connectedAtMs == null) {
+        // An ended session is reported several times: tell the phone (and the iPhone push) once.
+        if (missedReported.size > 200) missedReported.clear()
+        if (!reached && s.connectedAtMs == null && missedReported.add(s.id)) {
             control.callEvent("missed", s.inbound.remote.number, s.inbound.remote.sim)
             NtfyPush.missedCall(app, s.inbound.remote.number, s.inbound.remote.displayName)
         }
