@@ -20,6 +20,7 @@ import java.io.File
  */
 object GatewayUpdater {
     private const val PREFS = "gateway_update"
+    private const val TECNO_FORK = true
     @Volatile private var running = false
 
     fun autoEnabled(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("auto", true)
@@ -33,6 +34,13 @@ object GatewayUpdater {
      * [say] tells the main phones what is happening.
      */
     fun check(ctx: Context, force: Boolean, privileged: (String, String) -> String?, say: (String) -> Unit = {}) {
+        // Tecno fork: never pull the original project's releases over this build (they lack the
+        // Tecno fixes, are signed with another key, and the daily check hit GitHub's rate limit).
+        // Updates are the fork's own GitHub Actions APK, installed by hand.
+        if (TECNO_FORK) {
+            if (force) say("ℹ️ This Tecno build updates by hand: install the APK from your GitHub Actions build.")
+            return
+        }
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!force && (!autoEnabled(ctx) || System.currentTimeMillis() - p.getLong("at", 0) < 86_400_000L)) return
         if (running) return
